@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>SAMURAI ZENITH: ARCADE EDITION</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; font-family: 'Cinzel', serif; color: white; }
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 10; pointer-events: none; text-shadow: 1px 1px 2px black; }
+        .bar-container { width: 350px; height: 18px; background: #111; border: 1px solid #444; border-radius: 4px; overflow: hidden; margin: 5px 0; }
+        .fill { height: 100%; transition: width 0.3s; }
+        #hp { background: linear-gradient(90deg, #ff1e1e, #800); }
+        #mp { background: linear-gradient(90deg, #1e90ff, #004); }
+        #skill-menu { 
+            position: absolute; right: -400px; top: 0; width: 380px; height: 100%; 
+            background: rgba(15, 5, 5, 0.98); border-left: 4px solid #d4af37; padding: 25px;
+            transition: 0.5s; z-index: 1000; box-sizing: border-box; box-shadow: -10px 0 30px rgba(0,0,0,0.8);
+        }
+        #skill-menu.active { right: 0; pointer-events: auto; }
+        .skill-card { 
+            background: #1a1a1a; border: 1px solid #444; padding: 15px; margin: 15px 0; 
+            cursor: pointer; text-align: left; color: #ccc; transition: 0.3s;
+        }
+        .skill-card:hover { border-color: #d4af37; background: #222; transform: translateX(-5px); }
+        .skill-card.unlocked { border-color: #00ffcc; color: gold; }
+        #game-over { position: absolute; inset: 0; background: rgba(0,0,0,0.95); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 2000; }
+        .btn { padding: 15px 40px; background: none; color: gold; border: 2px solid gold; cursor: pointer; font-family: 'Cinzel'; font-size: 16px; margin-top: 20px;}
+        .btn:hover { background: gold; color: black; }
+        #mode-indicator { font-weight: bold; font-size: 20px; letter-spacing: 2px; }
+        #controls { color: #888; font-size: 11px; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div style="font-size: 24px; color: gold;"><span id="lvl-name">CHARGEMENT...</span> (Niveau <span id="lvl-num">1</span>)</div>
+    <div id="mode-indicator" style="color: #ff1e1e;">MODE : KATANA</div>
+    <div style="font-size: 14px; margin-top: 5px;">ÂMES : <span id="souls" style="color:cyan">0</span> | SCORE : <span id="scr">0</span></div>
+    <div class="bar-container"><div id="hp" class="fill"></div></div>
+    <div class="bar-container"><div id="mp" class="fill"></div></div>
+    <div id="controls">
+        [S] FORGE DES ÂMES | [SHIFT] DASH | [CTRL] CHANGER MODE <br/>
+        [CLIC GAUCHE] ATTAQUE / TIR | [CLIC DROIT] PARADE / GRAPPIN
+    </div>
+</div>
+
+<div id="skill-menu">
+    <h1 style="color: gold; text-align: center; border-bottom: 1px solid gold; padding-bottom: 10px;">FORGE DU SAMURAI</h1>
+    <div id="skill-dmg" class="skill-card" onclick="buySkill('dmg')">
+        <b style="color: #ff4444;">VOIE DU FEU (10 ÂMES)</b><br/>
+        <small>Dégâts +30% & Lame enflammée</small>
+    </div>
+    <div id="skill-life" class="skill-card" onclick="buySkill('life')">
+        <b style="color: #44ff44;">VOIE DU CHÊNE (15 ÂMES)</b><br/>
+        <small>PV Max +50 & Soins accrus</small>
+    </div>
+    <div id="skill-mana" class="skill-card" onclick="buySkill('mana')">
+        <b style="color: #44aaff;">VOIE DE LA FOUDRE (20 ÂMES)</b><br/>
+        <small>Régén. Zen +50% & Aura électrique</small>
+    </div>
+    <button class="btn" onclick="toggleMenu()" style="width:100%">RETOUR AU COMBAT</button>
+</div>
+
+<div id="game-over">
+    <h1 style="color:#ff1e1e; font-size:60px;">MORT HONORABLE</h1>
+    <p style="color: #ccc;">Tout est perdu. Vous devez tout recommencer.</p>
+    <button class="btn" onclick="location.reload()">RECOMMENCER DE ZÉRO</button>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+function res() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+window.onresize = res; res();
+
+let player = { 
+    x: 100, y: 0, w: 40, h: 80, hp: 100, maxHp: 100, mp: 100, 
+    score: 0, souls: 0, vx: 0, vy: 0, dir: 1, 
+    state: 'idle', dash: 0, parry: 0, level: 0, diff: 1, 
+    dmgMult: 1, manaRegen: 0.3, dead: false,
+    mode: 1, jumps: 0, onGround: false, onWall: false, wallDir: 0,
+    isGrappling: false, gTarget: null,
+    upgrades: { dmg: 0, life: 0, mana: 0 }
+};
+
+let camera = { x: 0, y: 0 };
+let platforms = [];
+let grapplePoints = [];
+let enemies = [];
+let projectiles = []; 
+let enemyProjectiles = []; 
+let particles = []; 
+let interactibles = []; 
+let keys = {};
+let screenShake = 0;
+let portal = { x: 0, y: 0, w: 60, h: 100, locked: true };
+
+const BIOMES = [
+    { name: "FORÊT DES CRÂNES", sky: "#0a1a0a", ground: "#051405", enemy: "#2ecc71" },
+    { name: "MONTAGNE DE GLACE", sky: "#0a1a2a", ground: "#1e293b", enemy: "#00d2ff" },
+    { name: "PALAIS DU SANG", sky: "#2d0000", ground: "#110000", enemy: "#ffcc00" }
+];
+
+function toggleMenu() { document.getElementById("skill-menu").classList.toggle("active"); }
+
+function buySkill(type) {
+    const costs = { dmg: 10, life: 15, mana: 20 };
+    if (player.souls >= costs[type]) {
+        player.souls -= costs[type];
+        player.upgrades[type]++;
+        if(type === 'dmg') player.dmgMult += 0.4;
+        if(type === 'life') { player.maxHp += 50; player.hp = player.maxHp; }
+        if(type === 'mana') player.manaRegen += 0.2;
+        part(player.x, player.y-40, "gold", 40);
+        document.getElementById(`skill-${type}`).classList.add("unlocked");
+    }
+}
+
+function generateLevel() {
+    platforms = []; grapplePoints = []; enemies = []; interactibles = []; projectiles = []; enemyProjectiles = [];
+    let currentX = 0;
+    let baseHeight = 500;
+    
+    platforms.push({ x: -100, y: baseHeight, w: 600, h: 800 });
+    player.x = 100; player.y = baseHeight - 100;
+    player.vx = 0; player.vy = 0;
+
+    currentX = 500;
+    
+    // La taille du niveau augmente à chaque fois
+    let numPlatforms = 25 + (player.level * 8); 
+
+    for (let i = 0; i < numPlatforms; i++) {
+        let gap = 150 + Math.random() * 250;
+        let w = 300 + Math.random() * 400;
+        baseHeight += (Math.random() - 0.5) * 300;
+        baseHeight = Math.max(300, Math.min(800, baseHeight));
+        
+        platforms.push({ x: currentX + gap, y: baseHeight, w: w, h: 800 });
+
+        if(Math.random() > 0.6) {
+            interactibles.push({ x: currentX + gap + w/2, y: baseHeight - 200, type: 'lantern', hp: 1 });
+        }
+
+        if(Math.random() > 0.3) {
+            let type = Math.random() > 0.6 ? 'sniper' : 'warrior';
+            enemies.push(new Enemy(currentX + gap + 50 + Math.random()*(w-100), baseHeight, type));
+            if (w > 500 && Math.random() > 0.5) {
+                enemies.push(new Enemy(currentX + gap + w - 100, baseHeight, 'warrior'));
+            }
+        }
+
+        if(gap > 200) grapplePoints.push({ x: currentX + gap/2, y: baseHeight - 250 });
+        currentX += gap + w;
+    }
+
+    platforms.push({ x: currentX, y: baseHeight, w: 1200, h: 800 });
+    enemies.push(new Enemy(currentX + 600, baseHeight, 'warrior', true));
+    portal.x = currentX + 1000; portal.y = baseHeight - 100;
+    portal.locked = true;
+}
+
+class Enemy {
+    constructor(x, y, type, isBoss = false) {
+        this.x = x; this.y = y; this.type = type; this.isBoss = isBoss;
+        this.w = isBoss ? 80 : 40; this.h = isBoss ? 160 : 80;
+        this.hp = (isBoss ? 800 : (type === 'sniper' ? 60 : 120)) * player.diff;
+        this.maxHp = this.hp;
+        this.vx = (type === 'sniper' ? 0 : 2);
+        this.cooldown = 0;
+        this.dir = 1;
+    }
+    update() {
+        if(this.type === 'warrior') {
+            this.x += this.vx;
+            this.dir = this.vx > 0 ? 1 : -1;
+            
+            let edge = true;
+            platforms.forEach(p => { if(this.x > p.x && this.x < p.x+p.w && Math.abs(this.y - p.y) < 10) edge = false; });
+            if(edge) this.vx *= -1;
+            
+            if(Math.abs(player.x - this.x) < (this.isBoss ? 120 : 80) && this.cooldown <= 0) {
+                if(player.parry > 0 && player.mode === 1) { 
+                    this.hp -= 150 * player.dmgMult; this.vx *= -1; part(this.x, this.y-40, "#00ffcc", 20);
+                }
+                else if (player.dash <= 0) { 
+                    player.hp -= this.isBoss ? 25 : 10; screenShake = this.isBoss ? 20 : 10; 
+                }
+                this.cooldown = this.isBoss ? 40 : 60;
+            }
+        } else {
+            this.dir = player.x > this.x ? 1 : -1;
+            if(Math.abs(player.x - this.x) < 700 && this.cooldown <= 0) {
+                enemyProjectiles.push({x: this.x, y: this.y-60, vx: Math.sign(player.x - this.x)*10, vy:0, type:'bolt'});
+                this.cooldown = 100;
+            }
+        }
+        if(this.cooldown > 0) this.cooldown--;
+    }
+    draw() {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        
+        let barW = this.isBoss ? 80 : 40;
+        ctx.fillStyle = "black"; ctx.fillRect(-barW/2, -this.h - 20, barW, 6);
+        ctx.fillStyle = "red"; ctx.fillRect(-barW/2, -this.h - 20, barW*(this.hp/this.maxHp), 6);
+        
+        ctx.scale(this.dir, 1);
+        let s = this.isBoss ? 2 : 1;
+
+        if (this.type === 'warrior') {
+            ctx.fillStyle = this.isBoss ? "#d4af37" : "#c0392b"; 
+            ctx.fillRect(-15*s, -60*s, 30*s, 60*s); 
+            ctx.fillStyle = "#111"; 
+            ctx.fillRect(-20*s, -80*s, 40*s, 25*s); 
+            ctx.fillStyle = "gold"; 
+            ctx.beginPath(); ctx.moveTo(0, -75*s); ctx.lineTo(-25*s, -95*s); ctx.lineTo(-10*s, -80*s); ctx.fill();
+            ctx.beginPath(); ctx.moveTo(0, -75*s); ctx.lineTo(25*s, -95*s); ctx.lineTo(10*s, -80*s); ctx.fill();
+            ctx.fillStyle = this.isBoss ? "red" : "#fff";
+            ctx.fillRect(5*s, -70*s, 8*s, 4*s); 
+            ctx.fillStyle = "#ccc";
+            let swordRot = (this.cooldown > 0 && this.cooldown < 20) ? Math.PI/2 : 0;
+            ctx.save(); ctx.translate(15*s, -40*s); ctx.rotate(swordRot); ctx.fillRect(0, -5*s, 40*s, 8*s); ctx.restore();
+        } else if (this.type === 'sniper') {
+            ctx.fillStyle = "#2c3e50"; 
+            ctx.fillRect(-15*s, -60*s, 30*s, 60*s); 
+            ctx.fillStyle = "#111"; 
+            ctx.beginPath(); ctx.arc(0, -65*s, 18*s, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = "#9b59b6"; ctx.fillRect(0, -70*s, 15*s, 6*s);
+            ctx.strokeStyle = "#8e44ad"; ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.arc(15*s, -40*s, 20*s, -Math.PI/2, Math.PI/2); ctx.stroke();
+            ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; 
+            ctx.beginPath(); ctx.moveTo(15*s, -60*s); ctx.lineTo(15*s, -20*s); ctx.stroke();
+        }
+        ctx.restore();
+    }
+}
+
+function explode(x, y, radius, damage) {
+    screenShake = 20;
+    part(x, y, "orange", 50); part(x, y, "red", 30);
+    enemies.forEach(en => {
+        if(Math.hypot(en.x - x, (en.y-40) - y) < radius) en.hp -= damage;
+    });
+    if(Math.hypot(player.x - x, (player.y-40) - y) < radius) player.hp -= 20;
+}
+
+function update() {
+    if (player.hp <= 0 && !player.dead) { 
+        player.dead = true;
+        document.getElementById("game-over").style.display = "flex"; 
+        return; 
+    }
+    if (player.dead) return;
+    
+    if (keys['KeyA'] || keys['ArrowLeft']) { player.vx -= 1.2; player.dir = -1; }
+    if (keys['KeyD'] || keys['ArrowRight']) { player.vx += 1.2; player.dir = 1; }
+    player.vx *= 0.85; player.x += player.vx; player.vy += 0.8; player.y += player.vy;
+
+    player.onGround = false;
+    platforms.forEach(p => {
+        if(player.x > p.x && player.x < p.x+p.w && player.y > p.y && player.y - player.vy <= p.y) {
+            player.y = p.y; player.vy = 0; player.onGround = true; player.jumps = 0;
+        }
+    });
+
+    if(player.dash > 0) player.dash--;
+    if(player.parry > 0) player.parry--;
+    if(player.upgrades.mana > 0 && Math.random() > 0.8) part(player.x, player.y-40, "#00f2ff", 1);
+
+    enemies.forEach((en, i) => {
+        en.update();
+        if(en.hp <= 0) { 
+            player.souls += en.isBoss ? 30 : 5; player.score += en.isBoss ? 500 : 100; 
+            if(en.isBoss) { portal.locked = false; part(portal.x+30, portal.y+50, "gold", 50); }
+            part(en.x, en.y-40, "red", 20); enemies.splice(i, 1); 
+        }
+    });
+
+    projectiles.forEach((p, i) => {
+        p.x += p.vx;
+        let hit = false;
+        enemies.forEach(en => {
+            if(Math.hypot(p.x - en.x, p.y - (en.y-40)) < (en.isBoss ? 60 : 40) && !hit) { 
+                en.hp -= 50 * player.dmgMult; hit = true; 
+            }
+        });
+        interactibles.forEach((it, j) => {
+            if(it.type === 'lantern' && Math.hypot(p.x - it.x, p.y - it.y) < 30) {
+                explode(it.x, it.y, 300, 400); interactibles.splice(j,1); hit = true;
+            }
+        });
+        if (hit) projectiles.splice(i,1);
+    });
+
+    for (let i = enemyProjectiles.length - 1; i >= 0; i--) {
+        let p = enemyProjectiles[i];
+        p.x += p.vx;
+        if(Math.hypot(p.x - player.x, p.y - (player.y-40)) < 30) {
+            if(player.parry > 0 && player.mode === 1) { 
+                p.vx *= -1.5; p.type = 'parried'; part(p.x, p.y, "#00f2ff", 10);
+            }
+            else if (player.dash <= 0) { 
+                player.hp -= 15 * player.diff; enemyProjectiles.splice(i, 1); screenShake = 8;
+            }
+        }
+    }
+
+    if(!portal.locked && Math.hypot(player.x - (portal.x+30), player.y - (portal.y+50)) < 60) {
+        player.level++; player.diff += 0.3; generateLevel();
+    }
+
+    if (player.y > 3000) player.hp = 0;
+
+    player.mp = Math.min(100, player.mp + player.manaRegen);
+    if(screenShake > 0) screenShake *= 0.9;
+
+    camera.x += (player.x - canvas.width/2 - camera.x) * 0.1;
+    camera.y += ((player.y - 150) - canvas.height/2 - camera.y) * 0.1;
+
+    document.getElementById("hp").style.width = (player.hp/player.maxHp*100) + "%";
+    document.getElementById("mp").style.width = player.mp + "%";
+    document.getElementById("souls").innerText = player.souls;
+    document.getElementById("scr").innerText = player.score;
+    document.getElementById("lvl-num").innerText = player.level + 1;
+    document.getElementById("lvl-name").innerText = BIOMES[player.level % 3].name;
+}
+
+function draw() {
+    let b = BIOMES[player.level % 3];
+    ctx.fillStyle = b.sky; ctx.fillRect(0,0,canvas.width,canvas.height);
+    
+    ctx.save();
+    ctx.translate(-camera.x + (Math.random()-0.5)*screenShake, -camera.y + (Math.random()-0.5)*screenShake);
+
+    platforms.forEach(p => {
+        ctx.fillStyle = b.ground; ctx.fillRect(p.x, p.y, p.w, 800);
+        ctx.strokeStyle = "rgba(255,255,255,0.1)"; ctx.lineWidth = 2; ctx.strokeRect(p.x, p.y, p.w, 800);
+    });
+
+    interactibles.forEach(it => {
+        ctx.fillStyle = "orange"; ctx.shadowBlur = 20; ctx.shadowColor = "orange";
+        ctx.beginPath(); ctx.arc(it.x, it.y, 15, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = "yellow"; ctx.beginPath(); ctx.arc(it.x, it.y, 5, 0, Math.PI*2); ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = "#444"; ctx.beginPath(); ctx.moveTo(it.x, it.y-15); ctx.lineTo(it.x, it.y-50); ctx.stroke(); 
+    });
+
+    grapplePoints.forEach(g => {
+        ctx.strokeStyle = "cyan"; ctx.lineWidth = 2; ctx.strokeRect(g.x-10, g.y-10, 20, 20);
+        ctx.fillStyle = "rgba(0, 255, 255, 0.2)"; ctx.fillRect(g.x-10, g.y-10, 20, 20);
+    });
+
+    ctx.fillStyle = portal.locked ? "rgba(255,0,0,0.2)" : "rgba(255,215,0,0.4)";
+    ctx.fillRect(portal.x, portal.y, portal.w, portal.h);
+    ctx.strokeStyle = portal.locked ? "red" : "gold"; ctx.lineWidth = 4;
+    ctx.strokeRect(portal.x, portal.y, portal.w, portal.h);
+
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    ctx.scale(player.dir, 1);
+    
+    ctx.fillStyle = player.mode === 1 ? "#ecf0f1" : "#e67e22";
+    ctx.fillRect(-20, -80, 40, 80);
+    ctx.fillStyle = "#111"; ctx.fillRect(-20, -70, 40, 10); 
+    ctx.fillStyle = player.mode === 1 ? "red" : "cyan"; ctx.fillRect(5, -65, 5, 5); 
+
+    if(player.mode === 1) {
+        ctx.strokeStyle = player.parry > 0 ? "#00f2ff" : (player.upgrades.dmg > 0 ? "orange" : "white"); 
+        ctx.lineWidth = player.upgrades.dmg > 0 ? 6 : 3;
+        ctx.beginPath(); ctx.moveTo(0, -40); ctx.lineTo(50, -40); ctx.stroke();
+        if(player.upgrades.dmg > 0 && Math.random() > 0.5) part(player.x + 40*player.dir, player.y-40, "red", 1);
+    } else {
+        ctx.strokeStyle = "cyan"; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(10, -40, 20, -Math.PI/2, Math.PI/2); ctx.stroke();
+    }
+    ctx.restore();
+
+    enemies.forEach(en => en.draw());
+    
+    ctx.fillStyle = "cyan"; projectiles.forEach(p => ctx.fillRect(p.x, p.y-2, 15, 4));
+    ctx.fillStyle = "#9b59b6"; enemyProjectiles.forEach(p => ctx.fillRect(p.x, p.y-3, 18, 6));
+
+    particles.forEach((p, i) => {
+        p.x += p.vx; p.y += p.vy; p.l--; ctx.fillStyle = p.c;
+        ctx.fillRect(p.x, p.y, 3, 3); if(p.l<=0) particles.splice(i,1);
+    });
+
+    ctx.restore();
+}
+
+window.onkeydown = e => {
+    keys[e.code] = true;
+    if(e.code === 'KeyW' && player.jumps < 2) { player.vy = -14; player.jumps++; part(player.x, player.y, "white", 10); }
+    if(e.code === 'ShiftLeft' && player.mp >= 20 && player.mode === 1) { 
+        player.vx = player.dir * 30; player.dash = 12; player.mp -= 20; player.vy = 0; part(player.x, player.y-40, "white", 20);
+    }
+    if(e.code === 'ControlLeft') { 
+        player.mode = player.mode === 1 ? 2 : 1; 
+        document.getElementById("mode-indicator").innerText = player.mode === 1 ? "MODE : KATANA" : "MODE : ARC ZEN";
+        document.getElementById("mode-indicator").style.color = player.mode === 1 ? "#ff1e1e" : "#e67e22";
+    }
+    if(e.code === 'KeyS') toggleMenu();
+};
+window.onkeyup = e => keys[e.code] = false;
+window.onmousedown = e => {
+    if (player.dead) return;
+    if(player.mode === 1) { 
+        if(e.button === 0) { 
+            player.vx = player.dir * 18; 
+            enemies.forEach(en => {
+                if(Math.abs(en.x - player.x) < 120 && Math.abs((en.y-40) - (player.y-40)) < 60) {
+                    en.hp -= 65 * player.dmgMult; part(en.x, en.y-40, "red", 10);
+                }
+            });
+            interactibles.forEach((it, j) => {
+                if(it.type === 'lantern' && Math.hypot(player.x - it.x, (player.y-40) - it.y) < 80) {
+                    explode(it.x, it.y, 300, 400); interactibles.splice(j,1);
+                }
+            });
+        } else if (e.button === 2) { 
+            player.parry = 20; 
+        }
+    } else { 
+        if(e.button === 0 && player.mp >= 10) { 
+            projectiles.push({x:player.x, y:player.y-40, vx:25*player.dir}); player.mp -= 10; 
+        }
+    }
+};
+
+window.oncontextmenu = e => e.preventDefault();
+function part(x,y,c,n){ for(let i=0;i<n;i++) particles.push({x,y,vx:(Math.random()-0.5)*12, vy:(Math.random()-0.5)*12, l:15+Math.random()*15, c}); }
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+generateLevel();
+loop();
+</script>
+</body>
+</html>
